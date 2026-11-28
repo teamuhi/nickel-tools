@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "nickel.tools",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Download Twitter/X media (video, GIF, photo), tweet cards, YouTube video/audio, and images, video and audio from any website, via a native messaging host running yt-dlp.",
   "browser_specific_settings": {
     "gecko": {
@@ -21,6 +21,9 @@
     "downloads",
     "*://*.x.com/*",
     "*://*.twitter.com/*"
+  ],
+  "optional_permissions": [
+    "<all_urls>"
   ],
   "background": {
     "scripts": ["background.js"],

@@ -98,8 +98,16 @@ body.is-detached #app {
   min-height: 100vh;
 }
 
-body.is-detached #popout-btn {
+body.is-detached #popout-btn,
+body:not(.is-detached) #pin-btn,
+body:not(.is-detached) #follow-btn {
   display: none;
+}
+
+/* Pop-out window only: follow the viewed tab / keep the window on top. */
+#pin-btn[aria-pressed="true"],
+#follow-btn[aria-pressed="true"] {
+  color: var(--accent);
 }
 
 /* Firefox sizes the toolbar popup from its first layout. Until init finishes the
@@ -171,12 +179,116 @@ header {
   letter-spacing: -0.01em;
 }
 
-.nav-tabs {
+.source-picker {
+  position: relative;
   display: flex;
   flex: 1;
+  min-width: 0;
   justify-content: center;
-  gap: var(--s1);
   align-self: stretch;
+}
+
+.source-trigger {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  align-self: center;
+  margin-bottom: var(--s2);
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.source-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-trigger svg {
+  flex: 0 0 auto;
+  transition: transform var(--duration-base) ease;
+}
+
+.source-trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.source-trigger:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+.source-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.source-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% - var(--s2));
+  left: 0;
+  width: 100%;
+  min-width: 150px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+}
+
+.source-search {
+  width: 100%;
+  height: 32px;
+  margin-bottom: 4px;
+  padding: 0 8px;
+  color: var(--text);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+
+.source-search:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+  border-color: transparent;
+}
+
+.source-options {
+  display: grid;
+  gap: 2px;
+}
+
+.source-options button {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-muted);
+  text-align: left;
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.source-options button:hover,
+.source-options button[aria-selected="true"] {
+  background: var(--surface-2);
+  color: var(--text);
 }
 
 .nav-tabs button {
@@ -242,7 +354,8 @@ header {
   text-align: center;
 }
 
-#app.settings-open .nav-tabs {
+#app.settings-open .nav-tabs,
+#app.settings-open .source-picker {
   display: none;
 }
 
@@ -262,8 +375,8 @@ header {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   background: transparent;
   border: none;
@@ -1923,6 +2036,7 @@ video.hero-media {
 
   select,
   .mini-btn,
+  .web-min,
   .clip-ctl input[type="text"] {
     height: 40px;
   }
@@ -2196,6 +2310,23 @@ video.hero-media {
   white-space: nowrap;
 }
 
+.web-min {
+  width: 96px;
+  height: var(--control-h);
+  padding: 0 var(--s2);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  transition: border-color var(--duration-base) ease;
+}
+
+.web-min:hover {
+  border-color: var(--border-strong);
+}
+
 .web-selectall {
   display: flex;
   align-items: center;
@@ -2233,6 +2364,7 @@ video.hero-media {
   outline: 2px solid transparent;
   outline-offset: -1px;
   cursor: pointer;
+  user-select: none; /* shift-click selects a range of cells, not text */
   transition: outline-color var(--duration-base) ease, border-color var(--duration-base) ease;
 }
 

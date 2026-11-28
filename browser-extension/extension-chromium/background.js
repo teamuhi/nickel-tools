@@ -781,6 +781,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  // Keep the pop-out window above every other window (the native host flags it TOPMOST).
+  if (message.type === 'pinWindow') {
+    sendRequest({ type: 'pinWindow', requestId: newRequestId(), token: message.token, pinned: !!message.pinned }, HOST_TIMEOUT_MS)
+      .then(sendResponse, (err) => sendResponse(failure(err)));
+    return true;
+  }
+
   if (message.type === 'getJob') {
     stateLoaded.then(() => {
       clearBadgeFlash();

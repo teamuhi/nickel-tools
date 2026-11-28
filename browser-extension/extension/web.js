@@ -5,7 +5,6 @@
 (() => {
   const KIND_LABELS = { image: 'Images', video: 'Video', audio: 'Audio', embed: 'Embeds' };
   const KIND_GLYPHS = { image: '', video: '▶', audio: '♪', embed: '⧉' };
-  const MIN_SIZES = [[0, 'Any size'], [200, '200px+'], [500, '500px+'], [1000, '1000px+']];
 
   const el = {
     content: $('web-content'), kinds: $('web-kinds'), min: $('web-min'), all: $('web-all'),
@@ -114,10 +113,16 @@
     renderGrid();
   });
 
-  el.min.addEventListener('change', () => {
-    filter.min = Number(el.min.value);
-    savePrefs();
+  const parseMin = (value) => Math.max(0, Math.floor(Number(value)) || 0);
+
+  el.min.addEventListener('input', () => {
+    filter.min = parseMin(el.min.value);
     renderGrid();
+  });
+  el.min.addEventListener('change', () => {
+    filter.min = parseMin(el.min.value);
+    el.min.value = filter.min || '';
+    savePrefs();
   });
 
   el.all.addEventListener('change', () => {
@@ -125,12 +130,44 @@
     renderGrid();
   });
 
+  // Click selection: plain or Ctrl/Cmd+click toggles one cell, Shift+click sets every cell between the
+  // last clicked cell (the anchor) and this one to the state the clicked cell just took.
+  let anchorUrl = null;
+  let shiftHeld = false;
+
+  function setCell(cell, on) {
+    const box = cell.querySelector('input');
+    box.checked = on;
+    if (on) selected.add(box.dataset.url); else selected.delete(box.dataset.url);
+    cell.classList.toggle('is-checked', on);
+  }
+
+  // The click fires before the checkbox's own change event, so remember the modifier for it.
+  el.grid.addEventListener('click', (e) => { shiftHeld = e.shiftKey; });
+
   el.grid.addEventListener('change', (e) => {
     const box = e.target.closest('input[type="checkbox"]');
     if (!box) return;
-    if (box.checked) selected.add(box.dataset.url); else selected.delete(box.dataset.url);
-    box.closest('.web-cell').classList.toggle('is-checked', box.checked);
+    const cells = [...el.grid.children];
+    const from = cells.findIndex((cell) => cell.firstChild.dataset.url === anchorUrl);
+    const to = cells.indexOf(box.closest('.web-cell'));
+    if (shiftHeld && from !== -1) {
+      cells.slice(Math.min(from, to), Math.max(from, to) + 1).forEach((cell) => setCell(cell, box.checked));
+    } else {
+      setCell(box.closest('.web-cell'), box.checked);
+    }
+    anchorUrl = box.dataset.url;
+    shiftHeld = false;
     renderCount();
+  });
+
+  // Ctrl/Cmd+A selects everything the current filter shows (unless typing in a field).
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'a' || panels.web.el.classList.contains('hidden') || el.content.classList.contains('hidden')) return;
+    if (e.target.closest('input:not([type="checkbox"]), select, textarea')) return;
+    e.preventDefault();
+    el.all.checked = true;
+    el.all.dispatchEvent(new Event('change'));
   });
 
   el.subfolder.addEventListener('change', savePrefs);
@@ -144,7 +181,7 @@
 
   function populate(data, stored) {
     page = { title: data.title || '', url: data.url || '', items: data.items || [] };
-    filter = { kind: 'all', min: MIN_SIZES.some(([px]) => px === stored.webMin) ? stored.webMin : 0 };
+    filter = { kind: 'all', min: parseMin(stored.webMin) };
     selected = new Set(); // nothing is pre-selected; the user picks what to download
     el.subfolder.checked = stored.webSubfolder === true;
     el.convert.value = IMAGE_LABELS[stored.webConvert] ? stored.webConvert : '';
@@ -154,13 +191,7 @@
     el.convertVideoRow.classList.toggle('hidden', !page.items.some(isVideoLike));
     el.videoHeightRow.classList.toggle('hidden', !page.items.some(isVideoLike));
     syncVideoHeight();
-    el.min.replaceChildren(...MIN_SIZES.map(([px, text]) => {
-      const opt = document.createElement('option');
-      opt.value = px;
-      opt.textContent = text;
-      return opt;
-    }));
-    el.min.value = filter.min;
+    el.min.value = filter.min || '';
     renderKinds();
     renderGrid();
     el.content.classList.remove('hidden');
@@ -184,8 +215,9 @@
     accepts: (url) => HTTP_URL_RE.test(url) && !TWEET_URL_RE.test(url),
     hint: 'Open a web page to list its images, video and audio.',
     loadingText: 'Scanning page…',
-    load: () => Promise.all([loadPrefs(['webSubfolder', 'webMin', 'webConvert', 'webConvertVideo', 'webVideoHeight']), send({ type: 'scanPage', tabId: currentTabId })])
+    load: () => { const tabId = currentTabId; return Promise.all([loadPrefs(['webSubfolder', 'webMin', 'webConvert', 'webConvertVideo', 'webVideoHeight']), send({ type: 'scanPage', tabId })])
       .then(([stored, data]) => {
+        if (tabId !== currentTabId) return; // the pop-out window moved to another tab meanwhile
         if (!data || !data.items || !data.items.length) {
           throw Object.assign(new Error('No media found on this page.'), {
             code: 'E_NO_MEDIA',
@@ -193,7 +225,7 @@
           });
         }
         populate(data, stored);
-      }),
+      }); },
     payload: () => ({
       title: page.title,
       pageUrl: page.url,

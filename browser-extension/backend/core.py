@@ -11,11 +11,14 @@ place.
 from __future__ import unicode_literals
 
 import json
+import math
 import os
 import re
 import shutil
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 
 import yt_dlp
 from yt_dlp.utils import sanitize_filename
@@ -50,6 +53,7 @@ AUDIO_FORMATS = {
 MAX_META_LEN = 500
 MAX_CLIP_END = 1e6  # seconds; a sanity bound on the Clip tab's range
 MAX_COVER_DATA_URL = 14_000_000  # ~10 MB of image
+LYRICS_DURATION_TOLERANCE_SECONDS = 5
 
 
 def load_config():
@@ -70,7 +74,13 @@ def save_config(config):
         json.dump(config, f)
 
 
-CONFIG_DIR_KEYS = {'youtube': 'download_dir', 'twitter': 'twitter_download_dir', 'web': 'web_download_dir'}
+CONFIG_DIR_KEYS = {
+    'youtube': 'download_dir',
+    'instagram': 'instagram_download_dir',
+    'tiktok': 'tiktok_download_dir',
+    'twitter': 'twitter_download_dir',
+    'web': 'web_download_dir',
+}
 
 
 def get_dir_override(source='youtube'):
@@ -144,34 +154,59 @@ def _best_by_size(candidates, preferred_ext):
     return pool[0] if pool else None
 
 
-def video_qualities_from_info(info):
-    """Returns [{height, estimated_bytes}, ...] sorted by height descending.
+HIGH_FPS = 48  # streams at or above this frame rate count as "60fps"
+
+
+def quality_id(height, fps=None):
+    """Request id of a resolution: '1080' (up to 30 fps) or '1080p60'."""
+    return '%dp60' % height if fps == 60 else str(height)
+
+
+def split_quality(quality):
+    """Inverse of quality_id: '1080p60' -> (1080, 60), '720' -> (720, None).
+    Raises ValueError for anything else."""
+    m = re.fullmatch(r'(\d{2,5})(p60)?', str(quality).strip())
+    if not m:
+        raise ValueError('invalid video quality')
+    return int(m.group(1)), 60 if m.group(2) else None
+
+
+def _is_high_fps(fmt):
+    return (fmt.get('fps') or 0) >= HIGH_FPS
+
+
+def video_qualities_from_info(info, split_fps=True):
+    """Returns [{height, fps, id, estimated_bytes}, ...] sorted by height
+    descending. A height that has 60 fps streams gets a separate `fps: 60`
+    entry (id '1080p60') next to the standard one (id '1080', up to 30 fps).
     estimated_bytes is None when yt-dlp didn't report a size for the
     formats at that height (common for some DASH streams); it's always an
     approximation since it doesn't reproduce yt-dlp's exact format selector.
+    `split_fps` False merges the 60 fps streams into the standard entry (one
+    entry per height, as the Twitter tab wants).
     """
     formats = info.get('formats') or []
     audio_only = [f for f in formats if f.get('acodec') not in (None, 'none') and f.get('vcodec') in (None, 'none')]
     best_audio = _best_by_size(audio_only, 'm4a')
     audio_size = _format_size(best_audio) if best_audio else None
 
-    heights = set()
-    for fmt in formats:
-        if fmt.get('vcodec') and fmt.get('vcodec') != 'none' and fmt.get('height'):
-            heights.add(int(fmt['height']))
-
+    videos = [f for f in formats if f.get('vcodec') not in (None, 'none') and f.get('height')]
     qualities = []
-    for h in sorted(heights, reverse=True):
-        video_candidates = [f for f in formats if f.get('vcodec') not in (None, 'none') and f.get('height') == h]
-        best_video = _best_by_size(video_candidates, 'mp4')
-        video_size = _format_size(best_video) if best_video else None
-        if video_size is not None and audio_size is not None:
-            estimated_bytes = video_size + audio_size
-        elif video_size is not None:
-            estimated_bytes = video_size
-        else:
-            estimated_bytes = None
-        qualities.append({'height': h, 'estimated_bytes': estimated_bytes})
+    for h in sorted({int(f['height']) for f in videos}, reverse=True):
+        at_height = [f for f in videos if int(f['height']) == h]
+        fast = [f for f in at_height if _is_high_fps(f)] if split_fps else []
+        standard = [f for f in at_height if f not in fast]
+        # Without any 60 fps stream the single entry covers everything at this height.
+        for fps, pool in ((60, fast), (None, standard)):
+            if not pool:
+                continue
+            best_video = _best_by_size(pool, 'mp4')
+            video_size = _format_size(best_video) if best_video else None
+            if video_size is not None and audio_size is not None:
+                estimated_bytes = video_size + audio_size
+            else:
+                estimated_bytes = video_size
+            qualities.append({'height': h, 'fps': fps, 'id': quality_id(h, fps), 'estimated_bytes': estimated_bytes})
     return qualities
 
 
@@ -213,17 +248,28 @@ def _codec_available(info, codec, height):
     return _has_opus(info) and any(_is_codec(f, codec) and (f.get('height') or 0) and f['height'] <= limit for f in info.get('formats') or [])
 
 
-def video_format_selector(codec, height, with_audio=True):
+def video_format_selector(codec, height, with_audio=True, fps=None):
     """yt-dlp format string for `codec` at up to `height`p; always ends with a
     codec-agnostic fallback. Without audio only video-only streams are
-    preferred (a muxed last resort is stripped after the download)."""
-    if not with_audio:
-        return "bv[height<={h}][vcodec~='{r}']/bv[height<={h}]/best[height<={h}]".format(h=height, r=VIDEO_CODECS[codec][1])
-    legacy = ('bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/'
-              'bestvideo[height<={h}]+bestaudio/best[height<={h}]').format(h=height)
-    if codec == 'h264':
-        return "bv*[height<={h}][vcodec~='{r}']+ba[ext=m4a]/{legacy}".format(h=height, r=VIDEO_CODECS[codec][1], legacy=legacy)
-    return "bv*[height<={h}][vcodec~='{r}']+ba[acodec^=opus]/{legacy}".format(h=height, r=VIDEO_CODECS[codec][1], legacy=legacy)
+    preferred (a muxed last resort is stripped after the download). `fps` 60
+    asks for a high-frame-rate stream, 30 for a standard one; when none
+    exists the same string without that filter is used as the fallback."""
+    r = VIDEO_CODECS[codec][1]
+
+    def chain(rate):
+        h = 'height<=%s' % height
+        if not with_audio:
+            return "bv[{h}]{rate}[vcodec~='{r}']/bv[{h}]{rate}/best[{h}]{rate}".format(h=h, r=r, rate=rate)
+        legacy = 'bestvideo[{h}]{rate}[ext=mp4]+bestaudio[ext=m4a]/bestvideo[{h}]{rate}+bestaudio/best[{h}]{rate}'.format(h=h, rate=rate)
+        audio = 'ba[ext=m4a]' if codec == 'h264' else 'ba[acodec^=opus]'
+        return "bv*[{h}]{rate}[vcodec~='{r}']+{audio}/{legacy}".format(h=h, r=r, rate=rate, audio=audio, legacy=legacy)
+
+    base = chain('')
+    if fps == 60:
+        return chain('[fps>=%d]' % HIGH_FPS) + '/' + base
+    if fps:
+        return chain('[fps<%d]' % HIGH_FPS) + '/' + base
+    return base
 
 
 def best_audio_kbps(info):
@@ -263,16 +309,81 @@ def auto_meta(info):
         if m and (not artist or m.group(1).strip().lower() == artist.lower()):
             artist, title = m.group(1).strip(), m.group(2).strip()
     artist = artist or _strip_topic(info.get('creator') or info.get('uploader') or info.get('channel') or '')
+    featured = re.search(r'\b(?:feat\.?|ft\.?|featuring)\s+(.+)$', title, re.IGNORECASE)
+    if featured:
+        title = title[:featured.start()].strip()
+        artist = artist + ((' feat. ' + featured.group(1).strip()) if featured.group(1).strip() else '')
+    album = info.get('album') or title
     return {
         'title': title,
         'artist': artist,
-        'album': info.get('album') or '',
-        'albumArtist': info.get('album_artist') or '',
+        'album': album,
+        'albumArtist': info.get('album_artist') or artist,
         'date': _iso_date(info),
         'genre': info.get('genre') or (info.get('genres') or [''])[0] or '',
         'track': str(info.get('track_number') or ''),
         'comment': info.get('webpage_url') or '',
     }
+
+
+def lookup_track_metadata(meta):
+    """Cross-check a likely track against public music catalogs.
+    Best-effort only: yt-dlp metadata remains the fallback when a lookup fails."""
+    title = meta.get('title') or ''
+    artist = re.sub(r'\s+(?:feat\.?|ft\.?|featuring)\s+.+$', '', meta.get('artist') or '', flags=re.IGNORECASE)
+    if not title:
+        return meta
+    query = urllib.parse.urlencode({'term': '%s %s' % (artist, title), 'media': 'music', 'entity': 'song', 'limit': '5'})
+    try:
+        req = urllib.request.Request('https://itunes.apple.com/search?' + query,
+                                     headers={'User-Agent': 'nickel-tools/1.0'})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            results = json.loads(resp.read().decode('utf-8')).get('results') or []
+        wanted = title.lower()
+        match = next((r for r in results if str(r.get('trackName') or '').lower() == wanted), results[0] if results else None)
+        if not match:
+            return meta
+        looked = dict(meta)
+        looked['title'] = match.get('trackName') or title
+        looked['artist'] = match.get('artistName') or artist or looked['artist']
+        looked['album'] = match.get('collectionName') or title
+        looked['albumArtist'] = match.get('artistName') or looked['albumArtist']
+        if match.get('releaseDate'):
+            looked['date'] = str(match['releaseDate'])[:10]
+        looked['track'] = str(match.get('trackNumber') or looked.get('track') or '')
+        return looked
+    except Exception:
+        return meta
+
+
+def _lyrics_duration_matches(lyrics_duration, media_duration):
+    """Only accept lyrics for a track whose duration is close to the source."""
+    try:
+        lyrics_seconds = float(lyrics_duration)
+        media_seconds = float(media_duration)
+    except (TypeError, ValueError):
+        return False
+    return (math.isfinite(lyrics_seconds) and math.isfinite(media_seconds)
+            and abs(lyrics_seconds - media_seconds) <= LYRICS_DURATION_TOLERANCE_SECONDS)
+
+
+def fetch_lyrics(meta, media_duration):
+    """Fetch lyrics only when LRCLIB's track duration matches the source."""
+    title = meta.get('title') or ''
+    artist = re.sub(r'\s+(?:feat\.?|ft\.?|featuring)\s+.+$', '', meta.get('artist') or '', flags=re.IGNORECASE)
+    if not title or not artist:
+        return ''
+    query = urllib.parse.urlencode({'track_name': title, 'artist_name': artist})
+    try:
+        req = urllib.request.Request('https://lrclib.net/api/get?' + query,
+                                     headers={'User-Agent': 'nickel-tools/1.0'})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        if not _lyrics_duration_matches(data.get('duration'), media_duration):
+            return ''
+        return data.get('syncedLyrics') or data.get('plainLyrics') or ''
+    except Exception:
+        return ''
 
 
 def cover_urls(info):
@@ -301,6 +412,14 @@ def default_audio_name(meta):
 def _tag_audio(path, audio, info):
     """Writes the tags + cover; returns a warning string instead of raising."""
     meta = auto_meta(info)
+    meta = lookup_track_metadata(meta)
+    warnings = []
+    if audio.get('lyrics'):
+        lyrics = fetch_lyrics(meta, info.get('duration'))
+        if lyrics:
+            meta['lyrics'] = lyrics
+        else:
+            warnings.append('no suitable lyrics found')
     if audio['meta'] is not None:
         meta.update(audio['meta'])  # edit mode: the user's values win, blanks included
     cover = None
@@ -313,12 +432,12 @@ def _tag_audio(path, audio, info):
             import base64
             cover = audio_tags.prepare_cover(base64.b64decode(c['dataUrl'].split(',', 1)[1]), c['square'])
     except Exception as e:
-        warning = 'Cover art skipped: %s' % e
+        warnings.append('Cover art skipped: %s' % e)
     try:
         audio_tags.write_tags(path, audio['format'], meta, cover)
     except Exception as e:
-        warning = 'Tags could not be written: %s' % e
-    return warning
+        warnings.append('Tags could not be written: %s' % e)
+    return '; '.join(warnings) if warnings else None
 
 
 def dedupe_path(path):
@@ -386,7 +505,7 @@ def fetch_formats(url, ffmpeg_location=None):
         'video_codecs': video_codecs_from_info(info),
         'audio_formats': [dict(id=fid, **{k: f[k] for k in ('label', 'sub', 'ext', 'qualities')})
                           for fid, f in AUDIO_FORMATS.items() if render.has_encoder(f['encoder'], ffmpeg_location)],
-        'meta': auto_meta(info),
+        'meta': lookup_track_metadata(auto_meta(info)),
         'best_audio_kbps': best_audio_kbps(info),
         'clip': True,  # this host can cut clips (the popup hides the Clip tab otherwise)
         **dict(zip(('preview_url', 'preview_audio_url'), preview_streams_from_info(info))),
@@ -417,6 +536,7 @@ def _normalize_audio(audio):
         'format': fmt,
         'quality': quality,
         'tags': audio.get('tags', True) is not False,
+        'lyrics': audio.get('lyrics', False) is True,
         'meta': {k: _clip(meta.get(k)) for k in audio_tags.META_KEYS} if isinstance(meta, dict) else None,
         'cover': {'source': source, 'square': cover.get('square', True) is not False, 'dataUrl': data_url if source == 'custom' else ''},
     }
@@ -451,6 +571,7 @@ def validate_download_request(url, mode, quality, audio=None):
         return mode, audio['quality'], audio
     if not quality:
         raise ValueError('quality (target height) is required for mp4')
+    split_quality(quality)
     return mode, quality, None
 
 
@@ -496,7 +617,7 @@ def _download_clip(url, selector, clip, height, ext, with_audio, final_path, on_
             os.remove(part)
 
 
-def run_download(url, mode, quality, on_progress, ffmpeg_location=None, download_dir=None, title=None, audio=None, codec=None, container=None, with_audio=True, clip=None):
+def run_download(url, mode, quality, on_progress, ffmpeg_location=None, download_dir=None, title=None, audio=None, codec=None, container=None, with_audio=True, clip=None, social=None, source='youtube'):
     """Downloads/converts `url` per `mode` ('mp4' or 'audio') / `quality`.
     `with_audio` False saves a silent video (mode 'mp4' only).
     `codec` (a key of VIDEO_CODECS, default H.264/MP4) is the preferred video
@@ -534,7 +655,7 @@ def run_download(url, mode, quality, on_progress, ffmpeg_location=None, download
         on_progress(status='error', **errors.classify_error(e, 'youtube'))
         return
 
-    target_dir = ensure_download_dir(download_dir)
+    target_dir = ensure_download_dir(download_dir, source)
     codec = codec if codec in VIDEO_CODECS else DEFAULT_VIDEO_CODEC
     warning = None
 
@@ -556,20 +677,21 @@ def run_download(url, mode, quality, on_progress, ffmpeg_location=None, download
         except Exception as e:
             on_progress(status='error', **errors.classify_error(e, 'youtube'))
             return
-        if mode == 'mp4' and codec != DEFAULT_VIDEO_CODEC and not _codec_available(probed, codec, quality):
+        if mode == 'mp4' and codec != DEFAULT_VIDEO_CODEC and not _codec_available(probed, codec, height):
             warning = '%s is not available at this quality; saved as %s instead.' % (VIDEO_CODECS[codec][0], VIDEO_CODECS[DEFAULT_VIDEO_CODEC][0] + (' MP4' if webm_wanted else ''))
             codec = DEFAULT_VIDEO_CODEC
             if webm_wanted:
                 container = 'mp4'
 
     ext = AUDIO_FORMATS[audio['format']]['ext'] if audio else (container or VIDEO_CODECS[codec][2])
+    height, fps = split_quality(quality) if mode == 'mp4' else (None, None)
 
     final_path = dedupe_path(os.path.join(target_dir, sanitize_filename(title, restricted=False) + '.' + ext))
     outtmpl = os.path.splitext(final_path)[0] + '.%(ext)s'
 
     if clip:
         try:
-            _download_clip(url, video_format_selector(codec, quality), clip, int(quality), ext, with_audio, final_path, on_progress, ffmpeg_location)
+            _download_clip(url, video_format_selector(codec, height, fps=fps), clip, height, ext, with_audio, final_path, on_progress, ffmpeg_location)
             on_progress(status='finished', percent=100, filename=os.path.basename(final_path), path=final_path)
         except Exception as e:
             on_progress(status='error', **errors.classify_error(e, 'youtube'))
@@ -592,7 +714,7 @@ def run_download(url, mode, quality, on_progress, ffmpeg_location=None, download
         ydl_opts['ffmpeg_location'] = ffmpeg_location
 
     if mode == 'mp4':
-        ydl_opts['format'] = video_format_selector(codec, quality, with_audio)
+        ydl_opts['format'] = video_format_selector(codec, height, with_audio, fps)
         ydl_opts['merge_output_format'] = ext
         if not with_audio:
             # A lone video stream isn't merged, so remux it into the chosen container.

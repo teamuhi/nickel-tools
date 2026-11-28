@@ -30,7 +30,15 @@ Based on the fork by [leoconnn](https://github.com/leconnn/youtube-dl-extension)
   loops inside it.
 
 - **YouTube audio**: extract MP3, M4A, Opus, OGG, FLAC, ALAC or WAV at your
-  chosen quality, with editable title, artist and cover art embedded as tags.
+  chosen quality, with cross-checked artist, album, release date and track
+  metadata. Album falls back to the song title; featured artists are kept.
+  Lyrics can optionally be embedded and are off by default; LRCLIB results
+  must be within five seconds of the video's runtime or the download warns
+  that no suitable lyrics were found.
+
+- **Instagram and TikTok**: dedicated tabs use the shared yt-dlp downloader.
+  Instagram supports resolution and include-audio options; TikTok supports
+  resolution selection and a watermark toggle.
 
 - **Twitter/X media**: save a tweet's photos, videos and GIFs. Photos come in
   Original to Small sizes as PNG, JPG, WebP or GIF; videos at your chosen
@@ -130,6 +138,24 @@ what it does, how to install it, and how it works.
 
 ## Recent changes <img src="browser-extension/extension/icons/icon-16.png">
 
+- Source tabs are grouped into a compact dropdown in the header, keeping
+  YouTube, Instagram, TikTok, X / Twitter and Web behind one control and
+  leaving room for all header buttons, including Settings. The dropdown
+  expands across the available header width and supports search by typing;
+  double-clicking it opens directly in search mode.
+- YouTube: heights that have 60 fps streams now list a separate **1080p60**
+  entry next to the standard **1080p** (up to 30 fps), with its own size
+  estimate. Needs the rebuilt native host.
+- Pop-out window: a **follow** button keeps it on whichever tab you are viewing
+  (switching tabs, windows or navigating reloads it). It asks once for the optional
+  all-sites permission, since reading other tabs needs it. A **pin** button keeps the
+  window above all others (Windows only; done by the native host, so it needs the
+  rebuilt host).
+- Web tab: Shift+click selects a range of items (from the last one you clicked),
+  Ctrl/Cmd+click toggles a single item and Ctrl/Cmd+A selects everything the
+  current filter shows.
+- Web tab: the minimum image size is now a number box (any size in pixels,
+  longest side) instead of a dropdown with fixed steps. Empty or 0 shows all.
 - Web tab: files a site refuses to the native host (hotlink protection, bot
   checks, cookie-only CDNs) are retried once without a Referer, then downloaded
   by the browser itself (like right-click > Save as) and moved into your Web

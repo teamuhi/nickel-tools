@@ -244,7 +244,7 @@ def _from_ytdlp(url, tweet_id, cookiefile):
             'photoUrl': None,
             'videoIndex': n,
             'variants': [],
-            'qualities': with_standard_heights(core.video_qualities_from_info(e)),
+            'qualities': with_standard_heights(core.video_qualities_from_info(e, split_fps=False)),
         })
     handle = info.get('uploader_id') or ''
     return {

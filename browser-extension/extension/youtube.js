@@ -30,7 +30,7 @@
     title: $('title'), ext: $('yt-ext'),
     cover: $('yt-cover'), coverEmpty: $('yt-cover-empty'), mcTitle: $('mc-title'), mcArtist: $('mc-artist'), mcAlbum: $('mc-album'), mcBadge: $('mc-badge'),
     afmt: $('yt-afmt'), aqRow: $('yt-aq-row'), aquality: $('yt-aquality'),
-    tags: $('yt-tags'), square: $('yt-square'), squareRow: $('yt-square-row'), edit: $('yt-edit'), editRow: $('yt-edit-row'),
+    tags: $('yt-tags'), lyrics: $('yt-lyrics'), square: $('yt-square'), squareRow: $('yt-square-row'), edit: $('yt-edit'), editRow: $('yt-edit-row'),
     form: $('yt-meta-form'), coverFile: $('yt-cover-file'), withAudio: $('yt-with-audio'),
     codecRow: $('yt-codec-row'), clipBox: $('yt-clip'), clipLen: $('yt-clip-len'), clipEst: $('yt-clip-est'),
     preview: $('yt-preview'), sound: $('yt-preview-sound'), soundBox: $('yt-preview-vol'), bar: $('yt-preview-bar'), play: $('yt-preview-play'), seek: $('yt-preview-seek'), time: $('yt-preview-time'), note: $('yt-preview-note'), volume: $('yt-preview-volume'),
@@ -39,7 +39,7 @@
 
   let info = null;
   let kind = 'video'; // 'video' | 'audio' | 'clip'
-  let prefs = { format: 'mp3', quality: 'best', tags: true, square: true };
+  let prefs = { format: 'mp3', quality: 'best', tags: true, lyrics: false, square: true };
   let videoCodec = 'h264';
   let container = 'mp4';
   let cover = { source: 'thumbnail', dataUrl: '' };
@@ -187,13 +187,17 @@
     });
   }
 
+  // "1080p", or "1080p60" for the 60 fps entry of a height. Older hosts send no id/fps.
+  const qualityId = (q) => q.id || String(q.height);
+  const resolutionName = (q) => q.height + 'p' + (q.fps === 60 ? '60' : '');
+
   // Resolution list with sizes; for a clip the size is scaled to the clip length.
   function labelQualities() {
     const { start, end } = trimCtl.get();
     const scale = kind === 'clip' && info.duration ? (end - start) / info.duration : 1;
     (info.video_qualities || []).forEach((q, i) => {
       const size = formatBytes(q.estimated_bytes && q.estimated_bytes * scale);
-      el.mp4Quality.options[i].textContent = q.height + 'p' + (size ? ' · ' + (scale < 1 ? '~' : '') + size : '');
+      el.mp4Quality.options[i].textContent = resolutionName(q) + (size ? ' · ' + (scale < 1 ? '~' : '') + size : '');
     });
   }
 
@@ -203,9 +207,9 @@
     const length = end - start;
     el.clipLen.textContent = formatTime(start) + ' → ' + formatTime(end) + ' · ' + length.toFixed(1) + ' s';
     labelQualities();
-    const q = (info.video_qualities || []).find((x) => String(x.height) === el.mp4Quality.value);
+    const q = (info.video_qualities || []).find((x) => qualityId(x) === el.mp4Quality.value);
     const bytes = q && q.estimated_bytes && info.duration ? q.estimated_bytes * length / info.duration : null;
-    el.clipEst.textContent = [q && q.height + 'p', bytes && '~' + formatBytes(bytes), length.toFixed(1) + ' s'].filter(Boolean).join(' · ');
+    el.clipEst.textContent = [q && resolutionName(q), bytes && '~' + formatBytes(bytes), length.toFixed(1) + ' s'].filter(Boolean).join(' · ');
   }
 
   function render() {
@@ -272,7 +276,7 @@
     el.vChannel.textContent = info.channel || '';
 
     el.mp4Quality.innerHTML = '';
-    (info.video_qualities || []).forEach((q) => el.mp4Quality.appendChild(new Option('', q.height)));
+    (info.video_qualities || []).forEach((q) => el.mp4Quality.appendChild(new Option('', qualityId(q))));
     if (el.mp4Quality.options.length === 0) el.mp4Quality.appendChild(new Option('no video streams found', ''));
 
     // Clips need an up-to-date host and a known length.
@@ -297,6 +301,7 @@
     if (formats().length) {
       prefs.format = (formats().find((f) => f.id === prefs.format) || formats()[0]).id;
       el.tags.checked = prefs.tags;
+      el.lyrics.checked = prefs.lyrics;
       el.square.checked = prefs.square;
       el.edit.checked = false;
       cover = { source: 'thumbnail', dataUrl: '' };
@@ -371,7 +376,7 @@
     render();
   });
 
-  [['tags', el.tags], ['square', el.square]].forEach(([key, box]) => {
+  [['tags', el.tags], ['lyrics', el.lyrics], ['square', el.square]].forEach(([key, box]) => {
     box.addEventListener('change', () => {
       prefs[key] = box.checked;
       savePrefs();
@@ -537,6 +542,7 @@
           format: fmt.id,
           quality,
           tags,
+          lyrics: el.lyrics.checked,
           meta: tags && el.edit.checked ? liveMeta() : null,
           cover: { source: cover.source, square: el.square.checked, dataUrl: cover.source === 'custom' ? cover.dataUrl : '' },
         },

@@ -121,6 +121,11 @@ click Download. Not every site has both: an audio-only page (a podcast, a
 SoundCloud track) won't have any video resolutions, for instance. Video has an
 **Include audio** switch (on by default); switch it off to save a silent video.
 
+Dedicated **Instagram** and **TikTok** tabs download individual posts/reels
+and TikTok videos. Instagram offers the same resolution and include-audio
+choices as the YouTube video view. TikTok offers resolution and a watermark
+toggle (watermark removal depends on what the site extractor provides).
+
 **Clip** cuts a snippet out of the video. Drag the two handles on the
 timeline (or type the Start / End times, e.g. `1:02.5`); it starts at the point
 the video is currently playing (0:00 if that can't be read) and runs 10 seconds.
@@ -144,7 +149,12 @@ link and the thumbnail as cover art are filled in **automatically** (an
 "Artist - Title" video title is split, and "(Official Video)" style noise is
 dropped). Turn on **Edit metadata before downloading** to change any field or
 replace/remove the cover; **Square cover** crops 16:9 thumbnails to a square,
-and **Embed tags & cover art** switches tagging off.
+and **Embed tags & cover art** switches tagging off. Track metadata is
+cross-checked against a public music catalog, with the song title used as the
+album fallback when no album is found. The **Integrate lyrics** switch is
+available but off by default. Lyrics are accepted only when LRCLIB's track
+duration is within five seconds of the video's runtime; otherwise the finished
+download shows **no suitable lyrics found**.
 
 The filename box is pre-filled with the video's own title as gray
 placeholder text; type over it to save under a different name.

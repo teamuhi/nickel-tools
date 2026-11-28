@@ -610,6 +610,11 @@ browser.runtime.onMessage.addListener((message) => {
       })));
   }
 
+  // Keep the pop-out window above every other window (the native host flags it TOPMOST).
+  if (message.type === 'pinWindow') {
+    return sendRequest({ type: 'pinWindow', requestId: newRequestId(), token: message.token, pinned: !!message.pinned }, HOST_TIMEOUT_MS).catch(failure);
+  }
+
   if (message.type === 'getJob') {
     clearBadgeFlash();
     return Promise.resolve({ job: publicJob(latestJobFor(message.tabUrl)), queue: queueSnapshot() });

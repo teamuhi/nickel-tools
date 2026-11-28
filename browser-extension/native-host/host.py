@@ -62,7 +62,7 @@ log = logging.getLogger('host')
 
 # Reported to the popup's Maintenance section; also tells it which features
 # (folder browser, container choice) this host build understands.
-HOST_VERSION = '0.14.0'
+HOST_VERSION = '0.15.0'
 
 # Chromium's MV3 service worker can be killed and restarted mid-download by
 # the browser at any time, and reconnecting always spawns a NEW host.exe
@@ -289,9 +289,8 @@ def handle_download(msg):
     mode = msg.get('mode', '')
     quality = msg.get('quality')
     title = msg.get('title') or None
-    download_dir = msg.get('downloadDir') or None  # one-off override; doesn't touch the saved default
-
     source = msg.get('source') or 'youtube'
+    download_dir = msg.get('downloadDir') or core.get_download_dir(source)  # one-off override; otherwise source's saved location
 
     def report(**kwargs):
         write_job_file(request_id, kwargs)  # first: whoever sees the message can rely on the file
@@ -318,7 +317,8 @@ def handle_download(msg):
                 return
             core.run_download(url, mode, quality, on_progress, ffmpeg_location=FFMPEG_LOCATION, download_dir=download_dir, title=title,
                               audio=msg.get('audio'), codec=msg.get('codec'), container=msg.get('container'),
-                              with_audio=msg.get('withAudio', True) is not False, clip=msg.get('clip'))
+                              with_audio=msg.get('withAudio', True) is not False, clip=msg.get('clip'),
+                              social=msg.get('social'), source=source)
     except errors.JobCancelled:
         on_progress(status='error')  # reported as 'cancelled' by the gate
     except Exception as e:  # never leave a job hanging without a final report
@@ -421,6 +421,56 @@ def handle_browse_folder(msg):
         send_message({'type': 'browseFolderResult', 'requestId': request_id, 'ok': False, 'error': str(e)})
 
 
+def handle_pin_window(msg):
+    # Browser extensions have no always-on-top API, so the pop-out window is
+    # found by a temporary token in its title and flagged TOPMOST through Win32.
+    request_id = msg.get('requestId')
+    try:
+        if sys.platform != 'win32':
+            raise ValueError('Keeping the window on top is only supported on Windows.')
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        token = str(msg.get('token') or '')
+        if not token:
+            raise ValueError('No window token.')
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit(hwnd, _lparam):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length and user32.IsWindowVisible(hwnd):
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                if token in buf.value:
+                    found.append(hwnd)
+            return True
+
+        # The browser applies a new document.title a moment after it is set.
+        deadline = time.time() + 2
+        while not found and time.time() < deadline:
+            user32.EnumWindows(visit, 0)
+            if not found:
+                time.sleep(0.1)
+        if not found:
+            raise ValueError('Could not find the pop-out window.')
+        HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
+        SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x1, 0x2, 0x10
+        ok = user32.SetWindowPos(found[0], wintypes.HWND(HWND_TOPMOST if msg.get('pinned') else HWND_NOTOPMOST),
+                                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+        if not ok:
+            raise ctypes.WinError()
+        send_message({'type': 'pinWindowResult', 'requestId': request_id, 'ok': True})
+    except Exception as e:
+        log.exception('pinWindow failed')
+        send_message({'type': 'pinWindowResult', 'requestId': request_id, 'ok': False, 'error': str(e)})
+
+
 def _config_payload(request_id):
     return {
         'type': 'configResult',
@@ -430,6 +480,8 @@ def _config_payload(request_id):
         # Twitter/Web report only what was explicitly saved, '' meaning "same
         # as YouTube", so saving one category never appears to set the others.
         'downloadDir': core.get_download_dir('youtube'),
+        'instagramDownloadDir': core.get_dir_override('instagram'),
+        'tiktokDownloadDir': core.get_dir_override('tiktok'),
         'twitterDownloadDir': core.get_dir_override('twitter'),
         'webDownloadDir': core.get_dir_override('web'),
         'hostVersion': HOST_VERSION,
@@ -522,6 +574,10 @@ def handle_set_config(msg):
         # never pins the other one to its currently-inherited value.
         if 'downloadDir' in config:
             core.set_download_dir(config['downloadDir'], 'youtube')
+        if 'instagramDownloadDir' in config:
+            core.set_download_dir(config['instagramDownloadDir'], 'instagram')
+        if 'tiktokDownloadDir' in config:
+            core.set_download_dir(config['tiktokDownloadDir'], 'tiktok')
         if 'twitterDownloadDir' in config:
             core.set_download_dir(config['twitterDownloadDir'], 'twitter')
         if 'webDownloadDir' in config:
@@ -568,6 +624,8 @@ def main():
                 handle_open_path(msg)
             elif msg_type == 'browseFolder':
                 threading.Thread(target=handle_browse_folder, args=(msg,), daemon=True).start()
+            elif msg_type == 'pinWindow':
+                threading.Thread(target=handle_pin_window, args=(msg,), daemon=True).start()
             elif msg_type == 'tweet':
                 threading.Thread(target=handle_tweet, args=(msg,), daemon=True).start()
             elif msg_type == 'translate':

@@ -4,6 +4,8 @@
 
 const HTTP_URL_RE = /^https?:\/\//i;
 const TWEET_URL_RE = /^https?:\/\/(?:[\w-]+\.)?(?:x|twitter)\.com\/(?:[^/?#]+|i\/web)\/status(?:es)?\/\d+/i;
+const INSTAGRAM_URL_RE = /^https?:\/\/(?:[\w-]+\.)?instagram\.com\/(?:p|reel|reels|tv)\//i;
+const TIKTOK_URL_RE = /^https?:\/\/(?:[\w-]+\.)?tiktok\.com\/(?:@[^/?#]+\/video\/\d+|t\/[\w-]+)/i;
 
 const X_HOST_RE = /^https?:\/\/(?:[\w-]+\.)?(?:x|twitter)\.com\//i;
 
@@ -323,13 +325,16 @@ function loadPanel(name) {
   }
   panel.state = 'loading';
   panelMessage(name, panel.loadingText, true);
+  const run = (panel.run = {}); // a pop-out window can switch tabs mid-load: drop the stale result
   panel.load(currentTabUrlValue)
     .then(() => {
+      if (panel.run !== run) return;
       panel.state = 'ready';
       panelMessage(name, '');
       syncActions();
     })
     .catch((err) => {
+      if (panel.run !== run) return;
       panel.state = 'error';
       panelError(name, err);
       syncActions();
@@ -344,17 +349,61 @@ function loadPanel(name) {
 function selectTab(name) {
   activeTab = name;
   document.body.dataset.tab = name; // the Twitter and Web tabs get a wider popup
-  document.querySelectorAll('#tabs [role="tab"]').forEach((tab) => {
-    tab.setAttribute('aria-selected', String(tab.dataset.tab === name));
+  const sourceLabel = $('source-label');
+  const selectedOption = $('source-options').querySelector('[data-tab="' + name + '"]');
+  if (sourceLabel) sourceLabel.textContent = selectedOption ? selectedOption.textContent : name;
+  document.querySelectorAll('#source-options [data-tab]').forEach((option) => {
+    option.setAttribute('aria-selected', String(option.dataset.tab === name));
   });
   for (const key in panels) panels[key].el.classList.toggle('hidden', key !== name);
   loadPanel(name);
   renderJob(lastJob);
 }
 
-$('tabs').addEventListener('click', (e) => {
-  const tab = e.target.closest('[role="tab"]');
-  if (tab) selectTab(tab.dataset.tab);
+const sourceTrigger = $('source-trigger');
+const sourceMenu = $('source-menu');
+const sourceSearch = $('source-search');
+
+function setSourceMenu(open, focusSearch) {
+  sourceMenu.classList.toggle('hidden', !open);
+  sourceTrigger.setAttribute('aria-expanded', String(open));
+  if (open) {
+    sourceSearch.value = '';
+    document.querySelectorAll('#source-options [data-tab]').forEach((option) => { option.hidden = false; });
+    if (focusSearch) setTimeout(() => sourceSearch.focus(), 0);
+  }
+}
+
+sourceTrigger.addEventListener('click', () => setSourceMenu(sourceMenu.classList.contains('hidden')));
+sourceTrigger.addEventListener('dblclick', () => setSourceMenu(true, true));
+
+sourceSearch.addEventListener('input', () => {
+  const query = sourceSearch.value.trim().toLowerCase();
+  document.querySelectorAll('#source-options [data-tab]').forEach((option) => {
+    option.hidden = !option.textContent.toLowerCase().includes(query);
+  });
+});
+
+sourceSearch.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') setSourceMenu(false);
+  if (e.key === 'Enter') {
+    const first = $('source-options').querySelector('[data-tab]:not([hidden])');
+    if (first) {
+      selectTab(first.dataset.tab);
+      setSourceMenu(false);
+    }
+  }
+});
+
+$('source-options').addEventListener('click', (e) => {
+  const option = e.target.closest('[data-tab]');
+  if (!option) return;
+  selectTab(option.dataset.tab);
+  setSourceMenu(false);
+});
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.source-picker')) setSourceMenu(false);
 });
 
 // -------------------------------------------------------------- job / UI
@@ -553,6 +602,8 @@ const settingsStatusEl = $('settings-status');
 // field that is inheriting the YouTube path must not get pinned to it).
 const dirFields = {
   youtube: { input: $('download-dir'), browse: $('browse-dir'), key: 'downloadDir', loaded: '' },
+  instagram: { input: $('instagram-dir'), browse: $('browse-instagram-dir'), key: 'instagramDownloadDir', loaded: '' },
+  tiktok: { input: $('tiktok-dir'), browse: $('browse-tiktok-dir'), key: 'tiktokDownloadDir', loaded: '' },
   twitter: { input: $('twitter-dir'), browse: $('browse-twitter-dir'), key: 'twitterDownloadDir', loaded: '' },
   web: { input: $('web-dir'), browse: $('browse-web-dir'), key: 'webDownloadDir', loaded: '' },
 };
@@ -893,6 +944,117 @@ popoutBtn.addEventListener('click', () => {
     .then(() => window.close());
 });
 
+// Pop-out window only. Follow: switch to whichever tab the user is viewing (needs the optional
+// all-sites permission, asked for on click). Pin: keep the window above all others (native host, Windows).
+const followBtn = $('follow-btn');
+const pinBtn = $('pin-btn');
+const ALL_URLS = { origins: ['<all_urls>'] };
+const STALE_CONTENT = ['video-info', 'instagram-content', 'tiktok-content', 'tw-content', 'web-content']; // panel bodies still showing the previous tab
+const EXTENSION_URL = browser.runtime.getURL('');
+let following = false;
+let followTimer = null;
+
+function followTab(tab, force) {
+  if (!tab || !tab.url || tab.url.startsWith(EXTENSION_URL)) return;
+  if (!force && tab.id === currentTabId && tab.url === currentTabUrlValue) return;
+  currentTabId = tab.id;
+  currentTabUrlValue = tab.url;
+  document.querySelectorAll('video').forEach((video) => video.pause());
+  STALE_CONTENT.forEach((id) => $(id).classList.add('hidden'));
+  for (const key in panels) panels[key].state = null;
+  refreshJobState();
+  selectTab(TWEET_URL_RE.test(tab.url) ? 'twitter'
+    : INSTAGRAM_URL_RE.test(tab.url) ? 'instagram'
+      : TIKTOK_URL_RE.test(tab.url) ? 'tiktok'
+        : activeTab);
+}
+
+// Tab events arrive in bursts (activate + url + load), so settle briefly before reloading.
+function queueFollow(tab, force) {
+  clearTimeout(followTimer);
+  followTimer = setTimeout(() => followTab(tab, force), 250);
+}
+
+function followWindowTab(windowId) {
+  if (windowId === browser.windows.WINDOW_ID_NONE) return;
+  Promise.all([browser.windows.get(windowId), browser.tabs.query({ active: true, windowId })])
+    .then(([win, tabs]) => { if (win.type === 'normal' && tabs[0]) queueFollow(tabs[0]); })
+    .catch(() => {});
+}
+
+const followListeners = {
+  activated: ({ windowId }) => followWindowTab(windowId),
+  focused: followWindowTab,
+  updated: (tabId, info, tab) => {
+    if (tabId !== currentTabId || !(info.url || info.status === 'complete')) return;
+    queueFollow(tab, info.status === 'complete' && activeTab === 'web'); // a finished load: rescan the page
+  },
+};
+
+function setFollowing(on) {
+  following = on;
+  followBtn.setAttribute('aria-pressed', String(on));
+  followBtn.title = on ? 'Following the tab you are viewing (click to stop)' : 'Follow the tab you are viewing';
+  const method = on ? 'addListener' : 'removeListener';
+  browser.tabs.onActivated[method](followListeners.activated);
+  browser.tabs.onUpdated[method](followListeners.updated);
+  browser.windows.onFocusChanged[method](followListeners.focused);
+}
+
+followBtn.addEventListener('click', () => {
+  if (following) {
+    setFollowing(false);
+    browser.storage.local.set({ followTab: false });
+    return;
+  }
+  // permissions.request needs the user gesture, so it is the first call in the handler.
+  browser.permissions.request(ALL_URLS).then((granted) => {
+    if (!granted) {
+      followBtn.title = 'Following needs permission to read the tabs you switch to';
+      return;
+    }
+    browser.storage.local.set({ followTab: true });
+    setFollowing(true);
+  }).catch(() => {});
+});
+
+function setPinned(on) {
+  pinBtn.setAttribute('aria-pressed', String(on));
+  pinBtn.title = on ? 'Always on top (click to release)' : 'Keep this window on top';
+}
+
+// The host finds this window by a token in its title, so the title carries one only briefly.
+function pinWindow(on) {
+  const token = 'pin' + Math.random().toString(36).slice(2, 8);
+  const title = document.title;
+  document.title = title + ' ' + token;
+  return new Promise((resolve) => setTimeout(resolve, 200))
+    .then(() => send({ type: 'pinWindow', token, pinned: on }))
+    .finally(() => { document.title = title; });
+}
+
+pinBtn.addEventListener('click', () => {
+  const on = pinBtn.getAttribute('aria-pressed') !== 'true';
+  pinBtn.disabled = true;
+  pinWindow(on)
+    .then(() => {
+      setPinned(on);
+      browser.storage.local.set({ pinTop: on });
+    })
+    .catch((err) => { pinBtn.title = 'Could not keep the window on top: ' + err.message; })
+    .finally(() => { pinBtn.disabled = false; });
+});
+
+if (detachedTabId) {
+  if (!/win/i.test(navigator.platform)) pinBtn.classList.add('hidden'); // the host only pins on Windows
+  Promise.all([browser.storage.local.get(['followTab', 'pinTop']), browser.permissions.contains(ALL_URLS)])
+    .then(([s, granted]) => {
+      if (granted && s.followTab !== false) setFollowing(true);
+      if (s.pinTop && !pinBtn.classList.contains('hidden')) pinWindow(true).then(() => setPinned(true)).catch(() => {});
+    })
+    .catch(() => {});
+}
+
 // ------------------------------------------------------------------ theme
 
 const themeToggleBtn = $('theme-toggle');
@@ -935,7 +1097,10 @@ function applyFontPref(pref) {
 // "Open on tab" setting; Auto opens a tweet link on the Twitter tab, anything else on YouTube.
 function startTab(url, pref) {
   if (pref && pref !== 'auto' && panels[pref]) return pref;
-  return TWEET_URL_RE.test(url) ? 'twitter' : 'youtube';
+  return TWEET_URL_RE.test(url) ? 'twitter'
+    : INSTAGRAM_URL_RE.test(url) ? 'instagram'
+      : TIKTOK_URL_RE.test(url) ? 'tiktok'
+        : 'youtube';
 }
 
 function init() {

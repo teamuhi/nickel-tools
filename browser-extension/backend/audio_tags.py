@@ -8,7 +8,7 @@ import io
 
 from PIL import Image
 
-META_KEYS = ('title', 'artist', 'album', 'albumArtist', 'date', 'genre', 'track', 'comment')
+META_KEYS = ('title', 'artist', 'album', 'albumArtist', 'date', 'genre', 'track', 'comment', 'lyrics')
 
 
 def prepare_cover(data, square=True, max_px=1200):
@@ -48,6 +48,8 @@ def _write_id3(audio, meta, cover):
             tags.add(frame(encoding=3, text=meta[key]))
     if 'comment' in meta:
         tags.add(id3.COMM(encoding=3, lang='eng', desc='', text=meta['comment']))
+    if 'lyrics' in meta:
+        tags.add(id3.USLT(encoding=3, lang='eng', desc='', text=meta['lyrics']))
     if cover:
         tags.add(id3.APIC(encoding=3, mime='image/jpeg', type=3, desc='Cover', data=cover))
     return audio
@@ -64,7 +66,7 @@ def _picture(cover):
 
 def _vorbis(audio, meta, cover, embed):
     names = {'title': 'title', 'artist': 'artist', 'album': 'album', 'albumArtist': 'albumartist',
-             'date': 'date', 'genre': 'genre', 'track': 'tracknumber', 'comment': 'comment'}
+             'date': 'date', 'genre': 'genre', 'track': 'tracknumber', 'comment': 'comment', 'lyrics': 'lyrics'}
     for key, name in names.items():
         if key in meta:
             audio[name] = [meta[key]]
@@ -88,7 +90,8 @@ def write_tags(path, fmt, meta, cover=None):
         from mutagen.mp4 import MP4, MP4Cover
         audio = MP4(path)
         atoms = {'title': '\xa9nam', 'artist': '\xa9ART', 'album': '\xa9alb', 'albumArtist': 'aART',
-                 'date': '\xa9day', 'genre': '\xa9gen', 'comment': '\xa9cmt'}
+                 'date': '\xa9day', 'genre': '\xa9gen', 'comment': '\xa9cmt',
+                 'lyrics': '\xa9lyr'}
         for key, atom in atoms.items():
             if key in meta:
                 audio[atom] = [meta[key]]
